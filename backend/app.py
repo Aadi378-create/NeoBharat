@@ -5,6 +5,9 @@ Phase 1 provides the backend foundation:
 - Simple GET /health endpoint
 """
 
+import os
+import secrets
+
 from flask import Flask, jsonify
 
 try:
@@ -29,7 +32,11 @@ def create_app(test_config=None) -> Flask:
         Flask: The configured Flask app instance.
     """
     app = Flask(__name__)
-    app.secret_key = "neobharat_secret_key_for_testing"
+    # Local/demo sessions expire on restart unless an operator supplies a stable secret.
+    app.secret_key = os.environ.get("NEOBHARAT_SESSION_SECRET") or secrets.token_hex(32)
+    app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                      SESSION_COOKIE_SECURE=os.environ.get("NEOBHARAT_HTTPS") == "1",
+                      MAX_CONTENT_LENGTH=64 * 1024)
 
     if test_config:
         app.config.update(test_config)
@@ -75,4 +82,4 @@ def create_app(test_config=None) -> Flask:
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    app.run(host="127.0.0.1", port=5000, debug=False)

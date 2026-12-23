@@ -1,4 +1,5 @@
 import logging
+import re
 from flask import Blueprint, jsonify, request, session, current_app
 from werkzeug.security import check_password_hash
 
@@ -19,14 +20,16 @@ def login():
         if not isinstance(data, dict):
             return jsonify({"error": "Request body must be a valid JSON object"}), 400
 
-        phone = str(data.get("phone", "")).strip()
-        pin = str(data.get("pin", "")).strip()
+        phone, pin = data.get("phone"), data.get("pin")
+        if not isinstance(phone, str) or not isinstance(pin, str):
+            return jsonify({"error": "Invalid credentials"}), 401
+        phone = phone.strip()
 
         if not phone or not pin:
             return jsonify({"error": "Phone and PIN are required"}), 400
 
         # Ensure PIN isn't malformed
-        if not pin.isdigit() or len(pin) != 6:
+        if not re.fullmatch(r"[0-9]{6}", pin) or not re.fullmatch(r"[0-9]{10}", phone):
             return jsonify({"error": "Invalid credentials"}), 401
 
         customer = get_customer_by_phone(phone, db_path=current_app.config.get("DATABASE_PATH"))
@@ -49,12 +52,13 @@ def login():
             "created_at": customer.get("created_at"),
         }
         
+        session.clear()
         session["customer_id"] = customer["id"]
 
         return jsonify({"customer": safe_customer}), 200
     except Exception as e:
         logger.exception("Login error: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Authentication service unavailable"}), 500
 
 @auth_bp.route("/logout", methods=["POST"])
 def logout():

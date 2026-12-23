@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Navbar } from './components/Navbar';
 import { MobileStatusBar } from './components/MobileStatusBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -10,6 +10,7 @@ import { ChakraLogo } from './components/ChakraLogo';
 import { TirangaRibbon } from './components/TirangaRibbon';
 
 import { getCustomers, createTransaction } from './services/api';
+import { installForegroundRefresh } from './services/foregroundRefresh.mjs';
 import { fetchDashboardData, toPersona } from './services/neobharatAdapter';
 import { translations } from './data/translations';
 import { Language, ThemeMode, ActiveTab, PersonaProfile, FrequentPayee, AccountTransaction } from './types';
@@ -62,19 +63,28 @@ export default function App() {
   // Light theme is intrinsically the authentic Tiranga theme
   const isTiranga = !isDark;
 
-  // Real-time balance and transaction synchronization handlers
+  // Request generation prevents old snapshots from replacing newer ones.
+  const requestGeneration = useRef(0);
+  const explicitRefreshes = useRef(0);
+  const customerRef = useRef(authenticatedCustomerId);
+  customerRef.current = authenticatedCustomerId;
+
+  // Explicit login and retry data load
   const loadCustomerData = async (customerId: number) => {
+    const generation = ++requestGeneration.current;
     setIsLoadingData(true);
     setDataError(null);
     try {
       const p = toPersona(await fetchDashboardData(customerId));
+      if (generation !== requestGeneration.current || customerRef.current !== customerId) return;
       setActivePersona(p);
       setPersonas([p]); // For now, the user only sees themselves
     } catch (error) {
+      if (generation !== requestGeneration.current || customerRef.current !== customerId) return;
       setDataError(error instanceof Error ? error.message : 'Unable to load NeoBharat data.');
       setAuthenticatedCustomerId(null);
     } finally {
-      setIsLoadingData(false);
+      if (generation === requestGeneration.current) setIsLoadingData(false);
     }
   };
 
@@ -82,6 +92,8 @@ export default function App() {
     if (authenticatedCustomerId !== null) {
       void loadCustomerData(authenticatedCustomerId);
     } else {
+      ++requestGeneration.current;
+      setIsLoadingData(false);
       setActivePersona(null);
       setPersonas([]);
     }
@@ -89,10 +101,35 @@ export default function App() {
 
   const refreshActivePersona = async () => {
     if (!activePersona) return;
-    const fresh = toPersona(await fetchDashboardData(activePersona.id));
-    setPersonas([fresh]);
-    setActivePersona(fresh);
+    const customerId = authenticatedCustomerId;
+    const generation = ++requestGeneration.current;
+    explicitRefreshes.current++;
+    try {
+      const fresh = toPersona(await fetchDashboardData(activePersona.id));
+      if (generation !== requestGeneration.current || customerRef.current !== customerId) return;
+      setPersonas([fresh]);
+      setActivePersona(fresh);
+    } finally {
+      explicitRefreshes.current--;
+    }
   };
+
+  // Only when an authenticated dashboard is available. Never poll.
+  const ready = !!activePersona && !isLoadingData;
+  useEffect(() => {
+    if (authenticatedCustomerId === null || !ready) return;
+    const id = authenticatedCustomerId;
+    return installForegroundRefresh(document, window, async (signal: AbortSignal) => {
+      // Do not invalidate an explicit login or transaction refresh: only apply
+      // this passive snapshot if the generation did not change meanwhile.
+      if (explicitRefreshes.current > 0) return;
+      const generation = requestGeneration.current;
+      const fresh = toPersona(await fetchDashboardData(id, signal));
+      if (signal.aborted || generation !== requestGeneration.current || customerRef.current !== id) return;
+      setPersonas([fresh]);
+      setActivePersona(fresh);
+    });
+  }, [authenticatedCustomerId, ready]);
 
   const handleBalanceUpdate = (newBalance: number) => {
     setActivePersona((prev) => prev ? ({

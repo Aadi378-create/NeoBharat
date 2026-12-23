@@ -1,13 +1,13 @@
 import { PersonaProfile, AccountTransaction, HyperPersonalizedProduct } from '../types';
 import { getCustomer, getProfile, getGuardian, getRecommendation, getTransactions } from './api';
 
-export async function fetchDashboardData(customerId: number | string) {
+export async function fetchDashboardData(customerId: number | string, signal?: AbortSignal) {
   const [customer, profile, guardian, recommendation, transactions] = await Promise.all([
-    getCustomer(customerId),
-    getProfile(customerId),
-    getGuardian(customerId),
-    getRecommendation(customerId),
-    getTransactions(customerId)
+    getCustomer(customerId, signal),
+    getProfile(customerId, signal),
+    getGuardian(customerId, signal),
+    getRecommendation(customerId, signal),
+    getTransactions(customerId, signal)
   ]);
   return { customer, profile, guardian, recommendation, transactions };
 }

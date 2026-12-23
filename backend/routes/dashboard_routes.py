@@ -1,7 +1,7 @@
 """Dashboard API Routes for NeoBharat (Phase 6A).
 
 Exposes existing deterministic backend functionality through thin HTTP endpoints:
-- GET /api/customers: List all seeded customer records for the customer selector.
+- GET /api/customers: List the authenticated customer's own record.
 - GET /api/customers/<int:customer_id>: Retrieve a single customer record.
 - GET /api/customers/<int:customer_id>/profile: Retrieve pre-calculated financial metrics profile.
 - GET /api/customers/<int:customer_id>/guardian: Retrieve pre-evaluated Guardian assessment.
@@ -12,9 +12,11 @@ are performed exclusively by existing Phase 1–3 domain engines and services.
 """
 
 import logging
+import math
+import re
+import sqlite3
 from flask import Blueprint, jsonify, request, session
 from datetime import datetime, timezone
-from backend.integrations.firebase_client import get_firestore_client
 
 
 try:
@@ -57,6 +59,15 @@ def check_auth(customer_id: int):
 
 
 
+def _demo_amount(raw):
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        raise ValueError("A number is required")
+    value = float(raw)
+    if not math.isfinite(value) or value < 0 or value > 1_000_000_000:
+        raise ValueError("Demo amount out of range")
+    return value
+
+
 @dashboard_bp.route("/customers", methods=["POST"])
 def create_customer():
     from flask import current_app
@@ -64,29 +75,38 @@ def create_customer():
     if not isinstance(data, dict):
         return jsonify({"error": "Request body must be a valid JSON object"}), 400
 
-    required_fields = ["name", "phone", "pin", "monthly_income"]
+    required_fields = ["name", "phone", "pin", "monthly_income", "age", "consent"]
     for field in required_fields:
         if field not in data:
             return jsonify({"error": f"Missing required field: {field}"}), 400
 
-    pin = str(data["pin"]).strip()
-    if not pin.isdigit() or len(pin) != 6:
+    name, phone, pin = data["name"], data["phone"], data["pin"]
+    age = data["age"]
+    language = data.get("language", "en")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+        return jsonify({"error": "Invalid demo name"}), 400
+    if not isinstance(phone, str) or not re.fullmatch(r"[0-9]{10}", phone.strip()):
+        return jsonify({"error": "Enter a synthetic 10-digit phone"}), 400
+    if not isinstance(pin, str) or not re.fullmatch(r"[0-9]{6}", pin):
         return jsonify({"error": "Invalid PIN"}), 400
+    if type(age) is not int or age < 18 or age > 120:
+        return jsonify({"error": "Adult synthetic demo profiles only"}), 400
+    if data["consent"] is not True:
+        return jsonify({"error": "Explicit demo consent is required"}), 400
+    if not isinstance(language, str) or language not in ("en", "hi", "hinglish"):
+        return jsonify({"error": "Invalid language"}), 400
+    try:
+        income = _demo_amount(data["monthly_income"])
+        emi = _demo_amount(data.get("monthly_emi", 0))
+    except (ValueError, TypeError, OverflowError):
+        return jsonify({"error": "Invalid demo income or EMI"}), 400
 
     from werkzeug.security import generate_password_hash
-    pin_hash = generate_password_hash(pin)
-    
     customer_data = {
-        "name": str(data["name"]),
-        "phone": str(data["phone"]),
-        "pin_hash": pin_hash,
-        "monthly_income": float(data["monthly_income"]),
-        "monthly_emi": float(data.get("monthly_emi", 0)),
-        "age": int(data.get("age", 25)),
-        "language": str(data.get("language", "en")),
-        "consent": bool(data.get("consent", True))
+        "name": name.strip(), "phone": phone.strip(), "pin_hash": generate_password_hash(pin),
+        "monthly_income": income, "monthly_emi": emi, "age": age, "language": language,
     }
-    
+
     db_path = current_app.config.get("DATABASE_PATH")
     
     try:
@@ -105,24 +125,12 @@ def create_customer():
         if customer_record and "pin_hash" in customer_record:
             del customer_record["pin_hash"]
             
-        try:
-            db = get_firestore_client()
-            doc_data = {
-                "id": new_id,
-                "name": customer_record["name"],
-                "phone": customer_record["phone"],
-                "monthly_income": customer_record["monthly_income"],
-                "created_at": datetime.now(timezone.utc).isoformat()
-            }
-            db.collection("customers").document(str(new_id)).set(doc_data)
-        except Exception as e:
-            logger.warning(f"Firestore sync failed: {e}")
-            
         return jsonify(customer_record), 201
-    except Exception as e:
-        if "UNIQUE constraint failed: customers.phone" in str(e):
-            return jsonify({"error": "Phone number already registered"}), 400
-        return jsonify({"error": str(e)}), 500
+    except sqlite3.IntegrityError:
+        return jsonify({"error": "Demo profile could not be registered; check input or sign in"}), 400
+    except Exception:
+        logger.exception("Demo registration failed")
+        return jsonify({"error": "Failed to register demo profile"}), 500
 
 
 @dashboard_bp.route("/customers/<int:customer_id>/transactions", methods=["POST"])
@@ -136,9 +144,9 @@ def add_customer_transaction(customer_id: int):
         return jsonify({"error": "Request body must be a valid JSON object"}), 400
 
     try:
-        amount = float(data.get("amount", -1))
+        amount = _demo_amount(data.get("amount", -1))
         if amount <= 0: raise ValueError()
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return jsonify({"error": "Invalid amount"}), 400
 
     type_ = data.get("type", "")
@@ -150,15 +158,31 @@ def add_customer_transaction(customer_id: int):
     if cat not in VALID_CATEGORIES:
         cat = "OTHER"
 
+    merchant = data.get("merchant", "Test Merchant")
+    status = data.get("status", "SUCCESS")
+    if not isinstance(merchant, str) or not merchant.strip() or len(merchant) > 100:
+        return jsonify({"error": "Invalid synthetic merchant"}), 400
+    if status not in ("SUCCESS", "FAILED", "PENDING"):
+        return jsonify({"error": "Invalid status"}), 400
     now_iso = datetime.now(timezone.utc).isoformat()
+    timestamp = data.get("timestamp", now_iso)
+    try:
+        if not isinstance(timestamp, str) or len(timestamp) > 40:
+            raise ValueError()
+        parsed = datetime.fromisoformat(timestamp)
+        if parsed.tzinfo is None:
+            raise ValueError()
+        timestamp = parsed.astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError):
+        return jsonify({"error": "Timestamp must be an ISO datetime with timezone"}), 400
     txn_data = {
         "customer_id": customer_id,
         "amount": amount,
         "type": type_,
         "category": cat,
-        "merchant": data.get("merchant", "Test Merchant"),
-        "status": data.get("status", "SUCCESS"),
-        "timestamp": data.get("timestamp") or now_iso,
+        "merchant": merchant.strip(),
+        "status": status,
+        "timestamp": timestamp,
         "created_at": now_iso
     }
 
@@ -174,15 +198,10 @@ def add_customer_transaction(customer_id: int):
             
         txn_data["id"] = new_id
         
-        try:
-            db = get_firestore_client()
-            db.collection("customers").document(str(customer_id)).collection("transactions").document(str(new_id)).set(txn_data)
-        except Exception as e:
-            logger.warning(f"Firestore sync failed: {e}")
-            
         return jsonify(txn_data), 201
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    except Exception:
+        logger.exception("Demo transaction failed")
+        return jsonify({"error": "Failed to record demo transaction"}), 500
 @dashboard_bp.route("/customers/<int:customer_id>/transactions", methods=["GET"])
 def get_customer_transactions(customer_id: int):
     auth_err = check_auth(customer_id)
@@ -198,12 +217,15 @@ def get_customer_transactions(customer_id: int):
 
 @dashboard_bp.route("/customers", methods=["GET"])
 def list_customers():
-    """Return all seeded customer records for the customer selector."""
-    customers = get_all_customers()
-    for c in customers:
-        c.pop("pin_hash", None)
-        c.pop("pin", None)
-    return jsonify(customers), 200
+    """Keep the compatibility list shape but never enumerate other profiles."""
+    auth_id = session.get("customer_id")
+    if not auth_id:
+        return jsonify({"error": "Unauthorized"}), 401
+    customer = get_customer_by_id(auth_id)
+    if not customer:
+        return jsonify({"error": "Profile not found"}), 404
+    safe = {k: v for k, v in customer.items() if k not in ("pin", "pin_hash")}
+    return jsonify([safe]), 200
 
 
 @dashboard_bp.route("/customers/<int:customer_id>", methods=["GET"])

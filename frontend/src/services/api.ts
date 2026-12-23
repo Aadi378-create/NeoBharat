@@ -36,24 +36,24 @@ export async function getCustomers() {
   return safeFetch(resolveApiUrl('/customers'));
 }
 
-export async function getCustomer(id: number | string) {
-  return safeFetch(resolveApiUrl(`/customers/${id}`));
+export async function getCustomer(id: number | string, signal?: AbortSignal) {
+  return safeFetch(resolveApiUrl(`/customers/${id}`), { signal });
 }
 
-export async function getProfile(id: number | string) {
-  return safeFetch(resolveApiUrl(`/customers/${id}/profile`));
+export async function getProfile(id: number | string, signal?: AbortSignal) {
+  return safeFetch(resolveApiUrl(`/customers/${id}/profile`), { signal });
 }
 
-export async function getGuardian(id: number | string) {
-  return safeFetch(resolveApiUrl(`/customers/${id}/guardian`));
+export async function getGuardian(id: number | string, signal?: AbortSignal) {
+  return safeFetch(resolveApiUrl(`/customers/${id}/guardian`), { signal });
 }
 
-export async function getRecommendation(id: number | string) {
-  return safeFetch(resolveApiUrl(`/customers/${id}/recommendation`));
+export async function getRecommendation(id: number | string, signal?: AbortSignal) {
+  return safeFetch(resolveApiUrl(`/customers/${id}/recommendation`), { signal });
 }
 
-export async function getTransactions(id: number | string) {
-  return safeFetch(resolveApiUrl(`/customers/${id}/transactions`));
+export async function getTransactions(id: number | string, signal?: AbortSignal) {
+  return safeFetch(resolveApiUrl(`/customers/${id}/transactions`), { signal });
 }
 
 export async function createTransaction(id: number | string, transaction: any) {

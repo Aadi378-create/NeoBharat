@@ -88,8 +88,12 @@ export const LoginSignup: React.FC<LoginSignupProps> = ({ onLoginSuccess, lang, 
       return;
     }
 
+    if (!Number.isInteger(Number(age)) || Number(age) < 18 || Number(age) > 120) {
+      setError('Use an adult synthetic demo profile (age 18 or older)');
+      return;
+    }
     if (!dpdpConsent) {
-      setError('You must accept the DPDP consent to continue');
+      setError('Confirm that this is an adult, synthetic demo profile to continue');
       return;
     }
 
@@ -287,7 +291,7 @@ export const LoginSignup: React.FC<LoginSignupProps> = ({ onLoginSuccess, lang, 
                 className="mt-0.5 w-4 h-4 text-[#FF671F] rounded focus:ring-[#FF671F]"
               />
               <span className={`text-[10px] leading-snug font-medium ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
-                I consent to the collection and processing of my personal and financial data under the Digital Personal Data Protection Act (DPDP), 2023 for credit and banking services.
+                I am 18 or older and agree to use synthetic information in this academic demo. Do not enter any real banking, identity or contact information. This creates no real account and offers no banking or investment services.
               </span>
             </label>
           )}

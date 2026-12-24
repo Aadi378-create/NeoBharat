@@ -12,6 +12,8 @@ are performed exclusively by existing Phase 1–3 domain engines and services.
 """
 
 import logging
+import hashlib
+import json
 import math
 import re
 import sqlite3
@@ -175,6 +177,9 @@ def add_customer_transaction(customer_id: int):
         timestamp = parsed.astimezone(timezone.utc).isoformat()
     except (ValueError, OverflowError):
         return jsonify({"error": "Timestamp must be an ISO datetime with timezone"}), 400
+    request_key = request.headers.get("Idempotency-Key")
+    if request_key is not None and not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_key):
+        return jsonify({"error": "Invalid idempotency key"}), 400
     txn_data = {
         "customer_id": customer_id,
         "amount": amount,
@@ -191,13 +196,37 @@ def add_customer_transaction(customer_id: int):
     try:
         conn = get_db_connection(db_path)
         try:
+            if request_key is not None:
+                # Stable, canonical validated intent. A missing timestamp means
+                # server-assigned time and must not change on network retry.
+                intent = {k: v for k, v in txn_data.items() if k != "created_at"}
+                if "timestamp" not in data:
+                    intent["timestamp"] = None
+                fingerprint = hashlib.sha256(json.dumps(intent, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT fingerprint, response_json FROM demo_transaction_requests WHERE customer_id = ? AND request_key = ?",
+                    (customer_id, request_key),
+                ).fetchone()
+                if existing is not None:
+                    conn.rollback()
+                    if existing["fingerprint"] != fingerprint:
+                        return jsonify({"error": "Request key already used for a different demo transaction"}), 409
+                    response = jsonify(json.loads(existing["response_json"]))
+                    response.headers["Idempotent-Replayed"] = "true"
+                    return response, 200
+
             new_id = insert_transaction(txn_data, conn=conn)
+            txn_data["id"] = new_id
+            if request_key is not None:
+                conn.execute(
+                    "INSERT INTO demo_transaction_requests (customer_id, request_key, fingerprint, response_json, transaction_id) VALUES (?, ?, ?, ?, ?)",
+                    (customer_id, request_key, fingerprint, json.dumps(txn_data), new_id),
+                )
             conn.commit()
         finally:
             conn.close()
-            
-        txn_data["id"] = new_id
-        
+
         return jsonify(txn_data), 201
     except Exception:
         logger.exception("Demo transaction failed")

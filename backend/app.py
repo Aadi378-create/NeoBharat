@@ -11,11 +11,13 @@ import secrets
 from flask import Flask, jsonify
 
 try:
+    from backend.security import install_security
     from backend.database.connection import init_db
     from backend.routes.chat_routes import chat_bp
     from backend.routes.dashboard_routes import dashboard_bp
     from backend.routes.appointment_routes import appointment_bp
 except ImportError:
+    from security import install_security
     from database.connection import init_db
     from routes.chat_routes import chat_bp
     from routes.dashboard_routes import dashboard_bp
@@ -40,6 +42,8 @@ def create_app(test_config=None) -> Flask:
 
     if test_config:
         app.config.update(test_config)
+
+    install_security(app)
 
     # Initialize database tables if not already present
     db_path = app.config.get("DATABASE_PATH")

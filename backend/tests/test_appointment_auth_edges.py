@@ -38,6 +38,7 @@ class AppointmentAuthEdges(unittest.TestCase):
         self.app.config.update(TESTING=True, SECRET_KEY="isolated-fixture-only")
         self.app.register_blueprint(module.appointment_bp)
         self.client = self.app.test_client()
+        self.client.disable_auto_auth = True
 
     def login(self, customer_id):
         with self.client.session_transaction() as s:

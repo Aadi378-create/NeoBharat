@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { PersonaProfile, FrequentPayee, Language, ThemeMode, AccountTransaction } from '../types';
 import { ChakraLogo } from './ChakraLogo';
+import { DemoSubmission } from '../services/demoSubmission';
+import { createTransaction } from '../services/api';
 import {
   X,
   Send,
@@ -88,6 +90,13 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
   refreshCustomerData,
 }) => {
   const isDark = theme === 'dark';
+  const submission = useRef(new DemoSubmission());
+  const loanTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (loanTimer.current !== null) clearTimeout(loanTimer.current); }, []);
+  const refreshAfterRecord = async () => {
+    try { await refreshCustomerData?.(); }
+    catch { /* A saved synthetic record is not a failed payment if refresh drops. */ }
+  };
 
   // --- SEND MONEY STATE ---
   const [recipient, setRecipient] = useState('');
@@ -113,7 +122,7 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
 
   const handleSendPayment = async () => {
     const numAmount = parseFloat(amount) || 0;
-    if (numAmount <= 0) return;
+    if (numAmount <= 0 || submission.current.pending?.busy || isProcessingSend) return;
 
     setIsProcessingSend(true);
 
@@ -130,14 +139,11 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
         description: note || 'Instant Payment'
       };
       
-      const { createTransaction } = await import('../services/api');
-      await createTransaction(activePersona.id, payload);
-      
-      if (refreshCustomerData) {
-        await refreshCustomerData();
-      }
+      const record = await submission.current.run('send', activePersona.id, payload, createTransaction);
+      if (!record) return;
+      await refreshAfterRecord();
 
-      const utrNumber = `UPI/${Math.floor(100000000000 + Math.random() * 900000000000)}`;
+      const utrNumber = `DEMO/${record.id}`;
       const now = new Date();
       const timeStr = `Today, ${now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
 
@@ -173,7 +179,9 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
   const handleSimulateCustomerPayment = async (customAmt?: number) => {
     const amt = customAmt || parseFloat(receiveAmount) || 1200;
     const senders = ['Anand Verma (Kirana Customer)', 'Pooja Sharma (Retail Buyer)', 'Amitabh Roy (UPI 2.0 Auto)'];
-    const randomSender = senders[Math.floor(Math.random() * senders.length)];
+    if (submission.current.pending?.busy) return;
+    const pending = submission.current.pending;
+    const randomSender = pending?.kind === "receive" ? String(pending.payload.merchant) : senders[Math.floor(Math.random() * senders.length)];
 
     try {
       const payload = {
@@ -185,12 +193,9 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
         title: `Received from ${randomSender}`,
       };
       
-      const { createTransaction } = await import('../services/api');
-      await createTransaction(activePersona.id, payload);
-
-      if (refreshCustomerData) {
-        await refreshCustomerData();
-      }
+      const record = await submission.current.run('receive', activePersona.id, payload, createTransaction);
+      if (!record) return;
+      await refreshAfterRecord();
 
       const now = new Date();
       const timeStr = `Today, ${now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
@@ -206,8 +211,10 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
   const [loanStep, setLoanStep] = useState<'review' | 'biometric' | 'disbursed'>('review');
 
   const handleDisburseLoan = () => {
+    if (loanTimer.current !== null || submission.current.pending?.busy || loanStep !== 'review') return;
     setLoanStep('biometric');
-    setTimeout(async () => {
+    loanTimer.current = setTimeout(async () => {
+      loanTimer.current = null;
       try {
         const payload = {
           amount: 25000,
@@ -217,17 +224,14 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
           status: 'SUCCESS',
           title: 'Loan Disbursal',
         };
-        const { createTransaction } = await import('../services/api');
-        await createTransaction(activePersona.id, payload);
-
-        if (refreshCustomerData) {
-          await refreshCustomerData();
-        }
+        const record = await submission.current.run('loan', activePersona.id, payload, createTransaction);
+        if (!record) { setLoanStep('review'); return; }
+        await refreshAfterRecord();
 
         setLoanStep('disbursed');
         onLoanDisbursedSuccess();
       } catch (error) {
-        alert('Failed to disburse loan');
+        alert(error instanceof Error ? error.message : 'Synthetic loan record could not be confirmed');
         setLoanStep('review');
       }
     }, 2000);
@@ -325,7 +329,7 @@ export const PaymentModals: React.FC<PaymentModalsProps> = ({
                   }`}
                 >
                   <div className="flex justify-between">
-                    <span className="text-slate-500">UTR / Ref:</span>
+                    <span className="text-slate-500">Demo ref:</span>
                     <span className="font-bold text-emerald-400">{sendSuccess.utr}</span>
                   </div>
                   <div className="flex justify-between">

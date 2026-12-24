@@ -27,7 +27,7 @@ async function safeFetch(url: string, options?: RequestInit) {
 
   if (!response.ok) {
     const errorMsg = data?.error || data?.detail || data?.message || `HTTP ${response.status}`;
-    throw new Error(errorMsg);
+    throw Object.assign(new Error(errorMsg), { status: response.status });
   }
   return data;
 }
@@ -56,10 +56,11 @@ export async function getTransactions(id: number | string) {
   return safeFetch(resolveApiUrl(`/customers/${id}/transactions`));
 }
 
-export async function createTransaction(id: number | string, transaction: any) {
+export async function createTransaction(id: number | string, transaction: any, idempotencyKey?: string) {
   return safeFetch(resolveApiUrl(`/customers/${id}/transactions`), {
     method: 'POST',
     body: JSON.stringify(transaction),
+    ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
   });
 }
 

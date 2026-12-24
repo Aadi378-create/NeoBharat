@@ -21,6 +21,8 @@ def login():
             return jsonify({"error": "Request body must be a valid JSON object"}), 400
 
         phone, pin = data.get("phone"), data.get("pin")
+        if phone is None or pin is None:
+            return jsonify({"error": "Phone and PIN are required"}), 400
         if not isinstance(phone, str) or not isinstance(pin, str):
             return jsonify({"error": "Invalid credentials"}), 401
         phone = phone.strip()
@@ -67,4 +69,4 @@ def logout():
         return jsonify({"status": "logged_out"}), 200
     except Exception as e:
         logger.exception("Logout error: %s", e)
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": "Logout failed"}), 500

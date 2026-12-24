@@ -1,4 +1,5 @@
 """Isolated, synthetic demo security regressions (no network or model clients)."""
+from contextlib import closing
 import importlib.util
 import sqlite3
 import sys
@@ -38,7 +39,7 @@ class DemoBoundaries(unittest.TestCase):
             c.row_factory = sqlite3.Row
             return c
         def init_db(*args):
-            with connect() as c:
+            with closing(connect()) as c, c:
                 c.executescript((BACKEND / "database/schema.sql").read_text())
         db_module = stub("backend.database.connection", get_db_connection=connect, init_db=init_db)
         with patch.dict(sys.modules, {db_module.__name__: db_module}):
@@ -66,9 +67,10 @@ class DemoBoundaries(unittest.TestCase):
             self.app = app_module.create_app({"TESTING": True, "DATABASE_PATH": self.db})
             self.second = app_module.create_app({"TESTING": True, "DATABASE_PATH": self.db})
         self.client = self.app.test_client()
+        self.client.disable_auto_auth = True
         self.fixture = {"name":"Synthetic Demo", "phone":"0000000001", "pin":"123456", "age":22,
                         "consent":True, "monthly_income":1000, "monthly_emi":0}
-        with connect() as c:
+        with closing(connect()) as c, c:
             c.execute("INSERT INTO customers(name,phone,pin_hash,age,monthly_income,monthly_emi) VALUES(?,?,?,?,?,?)",
                       ("Fixture Owner", "0000000002", generate_password_hash("654321"), 22, 1000, 0))
             c.execute("INSERT INTO customers(name,phone,pin_hash,age,monthly_income,monthly_emi) VALUES(?,?,?,?,?,?)",
@@ -111,6 +113,46 @@ class DemoBoundaries(unittest.TestCase):
         accepted=self.client.post(path,json=record)
         self.assertEqual(accepted.status_code,201)
         self.assertEqual(accepted.json["timestamp"],"2026-12-22T08:30:00+00:00")
+
+    def test_replayed_synthetic_transaction_creates_exactly_one_record(self):
+        self.login()
+        path = "/api/customers/1/transactions"
+        key = {"Idempotency-Key": "synthetic-test-request-001"}
+        payload = {"amount": 10, "type": "DEBIT", "category": "FOOD", "merchant": "O'Connor"}
+        first = self.client.post(path, json=payload, headers=key)
+        self.assertEqual(first.status_code, 201)
+        retry = self.client.post(path, json=payload, headers=key)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.headers["Idempotent-Replayed"], "true")
+        self.assertEqual(first.json, retry.json)
+        conflict = self.client.post(path, json={**payload, "amount": 20}, headers=key)
+        self.assertEqual(conflict.status_code, 409)
+        rows = self.client.get(path)
+        self.assertEqual(len(rows.json), 1)
+        self.assertEqual(rows.json[0]["merchant"], "O'Connor")
+        self.assertEqual(self.client.post(path, json=payload, headers={"Idempotency-Key": "oops"}).status_code, 400)
+        self.assertEqual(self.client.post("/api/customers/2/transactions", json=payload, headers=key).status_code, 403)
+
+    def test_concurrent_same_demo_request_creates_one_record(self):
+        from concurrent.futures import ThreadPoolExecutor
+        key = {"Idempotency-Key": "synthetic-concurrent-key"}
+        payload = {"amount": 15, "type": "DEBIT", "merchant": "Synthetic concurrent fixture"}
+        def attempt(_):
+            c = self.app.test_client()
+            c.disable_auto_auth = True
+            with c.session_transaction() as sess:
+                sess["customer_id"] = 1
+            return c.post("/api/customers/1/transactions", json=payload, headers=key).status_code
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            statuses = list(pool.map(attempt, range(4)))
+        self.assertEqual(sorted(statuses), [200, 200, 200, 201])
+        self.login()
+        self.assertEqual(len(self.client.get("/api/customers/1/transactions").json), 1)
+
+    def test_apostrophe_in_name_is_preserved(self):
+        response = self.client.post("/api/customers", json={**self.fixture, "name":"O'Connor"})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json["name"], "O'Connor")
 
     def test_malformed_numeric_pin_does_not_authenticate(self):
         self.assertEqual(self.client.post("/api/auth/login",json={"phone":"0000000002","pin":654321}).status_code,401)
